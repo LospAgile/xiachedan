@@ -127,6 +127,7 @@ export default function useTableMotion(table, stage, visible, onSound, onStopSou
       return;
     }
     const animate = (node, frames, options, done) => {
+      if (!node?.animate) { done?.(); return; }
       const animation = node.animate(frames, options); state.animations.add(animation);
       animation.onfinish = () => { state.animations.delete(animation); done?.(); animation.cancel(); };
     };

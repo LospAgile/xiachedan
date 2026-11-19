@@ -52,7 +52,7 @@ const Card = memo(function Card({ card, back = false, index = 0, boardIndex, sma
   const rank = card?.slice(0, -1), suit = card?.slice(-1);
   const color = suit === 'h' || suit === 'd' ? 'red' : 'black';
   const tilt = event => {
-    if (event.pointerType === 'touch') return;
+    if (event.pointerType === 'touch' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     const box = event.currentTarget.getBoundingClientRect();
     event.currentTarget.style.setProperty('--rx', `${-(event.clientY - box.top - box.height / 2) / 10}deg`);
     event.currentTarget.style.setProperty('--ry', `${(event.clientX - box.left - box.width / 2) / 8}deg`);
@@ -160,18 +160,56 @@ export default function Arcade({ me, connected, onClose, enterTable = false }) {
   const [rules, setRules] = useState(false);
   const [history, setHistory] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const confirmLeaveRef = useRef(null);
   const [now, setNow] = useState(Date.now());
   const offset = useRef(0);
+  const unmounting = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const layersRef = useRef({ confirmLeave: false, panel: '', rules: false, history: false });
+  layersRef.current = { confirmLeave, panel, rules, history };
   useEffect(() => { if (game.serverTime) offset.current = game.serverTime - Date.now(); }, [game.serverTime]);
   useEffect(() => {
+    unmounting.current = false;
     const old = document.activeElement;
-    dialog.current.showModal();
-    const timer = setInterval(() => setNow(Date.now() + offset.current), 250);
-    return () => { clearInterval(timer); old?.focus?.(); };
+    const el = dialog.current;
+    if (el && !el.open) el.showModal();
+    const onKeyDown = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const layers = layersRef.current;
+      if (!layers.confirmLeave && !layers.panel && !layers.rules && !layers.history) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (layers.confirmLeave) setConfirmLeave(false);
+      else if (layers.panel) setPanel('');
+      else if (layers.rules) setRules(false);
+      else if (layers.history) setHistory(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      unmounting.current = true;
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (el?.open) el.close();
+      old?.focus?.();
+    };
   }, []);
+  useEffect(() => {
+    if (!confirmLeave) return;
+    const old = document.activeElement;
+    confirmLeaveRef.current?.querySelector('button')?.focus();
+    return () => old?.focus?.();
+  }, [confirmLeave]);
   const table = game.table;
   const showTable = table && !browsing;
   const { enabled: sound, toggle: toggleSound, unlock: unlockSound, play: playSound, stop: stopSound } = usePokerAudio(Boolean(showTable), table?.id);
+  const hasRecentSpeech = Boolean(showTable && table.messages?.some(message => Date.now() + offset.current - message.at < 6500));
+  const needsTick = Boolean(showTable && (activeHand(table) || Boolean(table.nextHandAt) || hasRecentSpeech));
+  useEffect(() => {
+    if (!needsTick) return;
+    setNow(Date.now() + offset.current);
+    const timer = setInterval(() => setNow(Date.now() + offset.current), 250);
+    return () => clearInterval(timer);
+  }, [needsTick, table?.messages?.length, table?.handId, table?.phase, table?.nextHandAt]);
   useTableMotion(table, stage, Boolean(showTable), playSound, stopSound);
   const own = table?.players.find(player => player.id === me.id);
   useEffect(() => {
@@ -185,7 +223,17 @@ export default function Arcade({ me, connected, onClose, enterTable = false }) {
   const winners = table?.result?.winners || [];
   const back = () => { if (showTable) { setBrowsing(true); setSelectedGame('poker'); } else if (selectedGame) setSelectedGame(null); else onClose(); };
   const nativeMac = window.desktop?.platform === 'macos';
-  return <dialog ref={dialog} className={`arcade-dialog ${nativeMac ? 'is-mac' : ''}`} aria-labelledby="arcade-title" onPointerDownCapture={unlockSound} onKeyDownCapture={unlockSound} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}>
+  return <dialog ref={dialog} className={`arcade-dialog ${nativeMac ? 'is-mac' : ''}`} aria-labelledby="arcade-title"
+    onPointerDownCapture={unlockSound} onKeyDownCapture={unlockSound}
+    onCancel={event => {
+      event.preventDefault(); event.stopPropagation();
+      if (confirmLeave) setConfirmLeave(false);
+      else if (panel) setPanel('');
+      else if (rules) setRules(false);
+      else if (history) setHistory(false);
+      else onClose();
+    }}
+    onClose={() => { if (!unmounting.current && !dialog.current?.open) onCloseRef.current(); }}>
     <div className="arcade-app">{nativeMac && <div className="arcade-window-chrome" data-drag-region aria-hidden="true" />}<header className="arcade-header"><button className="arcade-back" onClick={back} aria-label={showTable ? '返回德州大厅' : selectedGame ? '返回游戏列表' : '返回聊天'}><ArrowLeft size={19} /></button><div className="arcade-wordmark"><ArcadeIcon size={25} /><h1 id="arcade-title">游戏厅</h1><span>/</span><b>{showTable ? table.name : selectedGame ? '德州扑克' : '全部游戏'}</b></div><span className={`arcade-network ${connected ? '' : 'offline'}`}><i />{connected ? '在线' : '重连中'}</span><button className="arcade-close" onClick={onClose}><span>返回聊天</span><X size={18} /></button></header>
       {game.error && <div className="arcade-error" role="alert"><span>{game.error}</span><button onClick={game.refresh} aria-label="重新连接游戏厅"><RefreshCw size={16} /></button></div>}
       {!connected && <div className="arcade-disconnected" role="status">正在重新连接，行动暂不可用；恢复后自动同步牌局。</div>}
@@ -198,7 +246,7 @@ export default function Arcade({ me, connected, onClose, enterTable = false }) {
         <TableChat table={table} own={own} busy={game.busy || !connected} onCommand={command} /><Actions table={table} me={me} busy={game.busy} connected={connected} onCommand={command} wallet={game.wallet} onStakes={() => setPanel('stakes')} onPreview={setWagerPreview} now={now} />
       </main>}
       {panel === 'stakes' && table && <StakesPanel table={table} onCommand={command} error={game.error} onClose={() => setPanel('')} />}{panel === 'rank' && <Leaderboard me={me} onClose={() => setPanel('')} />}{panel === 'wallet' && <WalletPanel me={me} onClose={() => setPanel('')} onChanged={game.refresh} />}{panel === 'invite' && table && <InvitePanel table={table} error={game.error} onCommand={command} onClose={() => setPanel('')} />}{rules && <Rules onClose={() => setRules(false)} />}
-      {confirmLeave && <div className="arcade-confirm"><div role="alertdialog" aria-modal="true" aria-labelledby="leave-title"><h3 id="leave-title">离开牌桌？</h3><p>{activeHand(table) && own?.inHand ? own.allIn ? '你已全下，本局会继续结算，结束后可换桌。' : '之后自动过牌或弃牌，本局结束后可换桌。已投入的筹码留在底池。' : `离桌后，剩余 ${number(own?.stack)} 筹码会退回账户。`}</p><div><button className="arcade-secondary" onClick={() => setConfirmLeave(false)}>继续玩</button><button className="arcade-primary" disabled={game.busy} onClick={() => command('leave', { id: table.id })}>确认离桌</button></div></div></div>}
+      {confirmLeave && <div className="arcade-confirm"><div ref={confirmLeaveRef} role="alertdialog" aria-modal="true" aria-labelledby="leave-title"><h3 id="leave-title">离开牌桌？</h3><p>{activeHand(table) && own?.inHand ? own.allIn ? '你已全下，本局会继续结算，结束后可换桌。' : '之后自动过牌或弃牌，本局结束后可换桌。已投入的筹码留在底池。' : `离桌后，剩余 ${number(own?.stack)} 筹码会退回账户。`}</p><div><button className="arcade-secondary" onClick={() => setConfirmLeave(false)}>继续玩</button><button className="arcade-primary" disabled={game.busy} onClick={() => command('leave', { id: table.id })}>确认离桌</button></div></div></div>}
     </div>
   </dialog>;
 }
